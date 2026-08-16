@@ -1,0 +1,6 @@
+{
+  "name": "Quaderni di Scrittura & PDF Reader",
+  "description": "Quaderni interattivi di calligrafia e trascrizione per Coreano (Wongonji), Cinese (Tianzige/Mizige) e Russo (Propisi) con lettore PDF sincronizzato a schermo diviso.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

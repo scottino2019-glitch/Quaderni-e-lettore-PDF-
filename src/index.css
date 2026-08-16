@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #f1f5f9;
+    color: #0f172a;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+}
+
+/* Custom Calligraphy Fonts */
+.font-korean {
+  font-family: 'Noto Sans KR', sans-serif;
+}
+
+.font-korean-serif {
+  font-family: 'Noto Serif KR', serif;
+}
+
+.font-chinese {
+  font-family: 'Noto Sans SC', sans-serif;
+}
+
+.font-chinese-serif {
+  font-family: 'Noto Serif SC', 'Zhi Mang Xing', serif;
+}
+
+.font-russian-cursive {
+  font-family: 'Marck Script', 'Caveat', cursive, sans-serif;
+}
+
+/* Grids: Wongonji (Coreano) */
+.wongonji-box {
+  position: relative;
+  aspect-ratio: 1/1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.wongonji-box.with-cross::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed currentColor;
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.wongonji-box.with-cross::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed currentColor;
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+/* Russian Propisi Row Styling */
+.propisi-row {
+  position: relative;
+  height: 72px;
+  background-color: #ffffff;
+  display: flex;
+  align-items: center;
+}
+
+/* Custom Scrollbar */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.5);
+  border-radius: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.7);
+}
+
+/* Print optimizations */
+@media print {
+  body {
+    background: white !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-page {
+    box-shadow: none !important;
+    border: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 10mm !important;
+    page-break-after: always;
+  }
+  .wongonji-cell-input,
+  .propisi-cell-input {
+    background: transparent !important;
+    -webkit-text-fill-color: #0f172a !important;
+  }
+}
