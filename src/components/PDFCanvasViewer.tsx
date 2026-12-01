@@ -1,40 +1,224 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
-import { 
-  ChevronLeft, 
-  ChevronRight, 
-  ZoomIn, 
-  ZoomOut, 
-  RotateCw, 
-  Sparkles, 
-  Loader2, 
+import {
+  ChevronLeft,
+  ChevronRight,
+  ZoomIn,
+  ZoomOut,
+  RotateCw,
+  Sparkles,
+  Loader2,
   AlertCircle,
   FileText,
-  MousePointerClick
+  MousePointerClick,
 } from 'lucide-react';
 
-// Configure worker
+// Configure local worker bundled with pdfjs-dist
 try {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version || '4.10.38'}/pdf.worker.min.mjs`;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+    'pdfjs-dist/build/pdf.worker.min.mjs',
+    import.meta.url
+  ).href;
 } catch (e) {
   console.warn('PDF.js worker setup fallback', e);
+}
+
+interface ExtractedPdfPage {
+  pageNumber: number;
+  text: string;
 }
 
 interface PDFCanvasViewerProps {
   fileData: ArrayBuffer | null;
   fileName: string;
-  onSendTextToNotebook: (text: string, asTrace?: boolean) => void;
+  onSendTextToNotebook: (
+    text: string,
+    asTrace?: boolean,
+    mode?: 'append' | 'replace'
+  ) => void;
+  onExtractedPages?: (pages: ExtractedPdfPage[]) => void;
   language: string;
 }
+
+// Reconstruct readable lines & spacing from PDF.js TextContent items
+const extractTextFromPage = async (
+  page: pdfjsLib.PDFPageProxy
+): Promise<string> => {
+  const textContent = await page.getTextContent();
+  const lines: string[] = [];
+  let currentLine = '';
+  let prevX: number | null = null;
+  let prevY: number | null = null;
+  let prevXEnd: number | null = null;
+  let prevYEnd: number | null = null;
+  let prevFontSize = 12;
+  let prevVertical = false;
+
+  for (const rawItem of textContent.items) {
+    const item = rawItem as any;
+    if (typeof item.str !== 'string') continue;
+
+    const str = item.str;
+    const transform = item.transform || [1, 0, 0, 1, 0, 0];
+    const x = transform[4] ?? 0;
+    const y = transform[5] ?? 0;
+    const isVertical =
+      item.dir === 'ttb' ||
+      (Math.abs(transform[0] ?? 0) < 0.01 && Math.abs(transform[1] ?? 0) > 0.1);
+    const fontSize =
+      Math.hypot(transform[0] ?? 0, transform[1] ?? 0) ||
+      Math.abs(transform[3] ?? 12) ||
+      item.height ||
+      12;
+    const width = item.width ?? 0;
+    const height = item.height ?? fontSize;
+
+    const lineChanged = isVertical
+      ? prevX !== null && Math.abs(x - prevX) > Math.max(fontSize, prevFontSize) * 0.5
+      : prevY !== null && Math.abs(y - prevY) > Math.max(fontSize, prevFontSize) * 0.5;
+
+    if (lineChanged) {
+      if (currentLine.trim()) {
+        lines.push(currentLine.trim());
+      }
+      currentLine = str;
+    } else {
+      if (currentLine.length > 0 && str.length > 0) {
+        if (isVertical && prevVertical && prevYEnd !== null) {
+          const gap = Math.abs(prevYEnd - y);
+          if (
+            gap > Math.max(fontSize, prevFontSize) * 0.3 &&
+            !currentLine.endsWith(' ') &&
+            !str.startsWith(' ')
+          ) {
+            currentLine += ' ';
+          }
+        } else if (!isVertical && prevXEnd !== null) {
+          const gap = x - prevXEnd;
+          if (
+            gap > Math.max(fontSize, prevFontSize) * 0.22 &&
+            !currentLine.endsWith(' ') &&
+            !str.startsWith(' ')
+          ) {
+            currentLine += ' ';
+          }
+        }
+      }
+      currentLine += str;
+    }
+
+    if (item.hasEOL) {
+      if (currentLine.trim()) {
+        lines.push(currentLine.trim());
+      }
+      currentLine = '';
+      prevX = null;
+      prevY = null;
+      prevXEnd = null;
+      prevYEnd = null;
+    } else if (str.length > 0) {
+      prevX = x;
+      prevY = y;
+      prevXEnd = x + width;
+      prevYEnd = y - height;
+      prevFontSize = fontSize;
+      prevVertical = isVertical;
+    }
+  }
+
+  if (currentLine.trim()) {
+    lines.push(currentLine.trim());
+  }
+
+  return lines
+    .join('\n')
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+    .trim();
+};
+
+const chunkLongSegment = (segment: string, maxLen: number): string[] => {
+  if (segment.length <= maxLen) return [segment];
+  const words = segment.split(/\s+/).filter(Boolean);
+  if (words.length <= 1) {
+    // CJK or unbroken string: slice cleanly by character count
+    const chars = Array.from(segment);
+    const chunks: string[] = [];
+    for (let i = 0; i < chars.length; i += maxLen) {
+      chunks.push(chars.slice(i, i + maxLen).join(''));
+    }
+    return chunks;
+  }
+  const chunks: string[] = [];
+  let cur = '';
+  for (const w of words) {
+    if (!cur) {
+      cur = w;
+    } else if ((cur + ' ' + w).length <= maxLen) {
+      cur += ' ' + w;
+    } else {
+      chunks.push(cur);
+      cur = w;
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+};
+
+const splitIntoSentences = (fullText: string, language: string): string[] => {
+  if (!fullText.trim()) return [];
+
+  const rawLines = fullText
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const sentences: string[] = [];
+
+  for (const line of rawLines) {
+    if (language === 'chinese') {
+      const parts = line.match(/[^。！？；.!?;]+[。！？；.!?;]*/g);
+      if (parts && parts.length > 0) {
+        for (const p of parts) {
+          const trimmed = p.trim();
+          if (trimmed) sentences.push(...chunkLongSegment(trimmed, 60));
+        }
+      } else {
+        sentences.push(...chunkLongSegment(line, 60));
+      }
+    } else if (language === 'russian') {
+      const parts = line
+        .split(/(?<=[.!?;])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const p of parts) {
+        sentences.push(...chunkLongSegment(p, 120));
+      }
+    } else {
+      const parts = line
+        .split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const p of parts) {
+        sentences.push(...chunkLongSegment(p, 80));
+      }
+    }
+  }
+
+  return sentences;
+};
 
 export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
   fileData,
   fileName,
   onSendTextToNotebook,
+  onExtractedPages,
   language,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const onExtractedPagesRef = useRef(onExtractedPages);
+  onExtractedPagesRef.current = onExtractedPages;
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -42,10 +226,13 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
   const [scale, setScale] = useState<number>(1.2);
   const [rotation, setRotation] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
+  const [transcribingAll, setTranscribingAll] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [pageText, setPageText] = useState<string>('');
   const [extractedSentences, setExtractedSentences] = useState<string[]>([]);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [tracedIdx, setTracedIdx] = useState<number | null>(null);
+  const [copiedScope, setCopiedScope] = useState<'page' | 'all' | 'trace-page' | 'trace-all' | null>(null);
   const [showExtractedPanel, setShowExtractedPanel] = useState<boolean>(true);
 
   // Load PDF document from ArrayBuffer
@@ -61,23 +248,42 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
       try {
         // Clone the ArrayBuffer to ensure it is never detached from React state
         const bufferClone = new Uint8Array(fileData.slice(0));
+        const version = pdfjsLib.version || '6.5.438';
         loadingTask = pdfjsLib.getDocument({
           data: bufferClone,
-          cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + (pdfjsLib.version || '4.10.38') + '/cmaps/',
+          cMapUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}/cmaps/`,
           cMapPacked: true,
+          standardFontDataUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}/standard_fonts/`,
         });
 
-        const doc = await loadingTask.promise;
+        const doc: pdfjsLib.PDFDocumentProxy = await loadingTask.promise;
         if (!isMounted) return;
 
         setPdfDoc(doc);
         setTotalPages(doc.numPages);
         setCurrentPage(1);
         setLoading(false);
+
+        // Extract text from all pages so "Testo Estratto" tab reflects real PDF content
+        if (onExtractedPagesRef.current) {
+          const pages: ExtractedPdfPage[] = [];
+          for (let p = 1; p <= doc.numPages; p++) {
+            if (!isMounted) return;
+            const page = await doc.getPage(p);
+            const text = await extractTextFromPage(page);
+            pages.push({ pageNumber: p, text });
+          }
+          if (isMounted) {
+            onExtractedPagesRef.current(pages);
+          }
+        }
       } catch (err: any) {
         if (!isMounted) return;
         console.error('Error loading PDF:', err);
-        setError(err?.message || 'Impossibile visualizzare il file PDF. Assicurati che non sia protetto o danneggiato.');
+        setError(
+          err?.message ||
+            'Impossibile visualizzare il file PDF. Assicurati che non sia protetto o danneggiato.'
+        );
         setLoading(false);
       }
     };
@@ -106,53 +312,10 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
         const page = await pdfDoc.getPage(currentPage);
         if (isCancelled) return;
 
-        // Extract text content from this page
-        const textContent = await page.getTextContent();
-        const textItems = textContent.items
-          .map((item: any) => item.str || '')
-          .filter(Boolean);
-        
-        const fullText = textItems.join(' ').replace(/\s+/g, ' ').trim();
+        const fullText = await extractTextFromPage(page);
+        if (isCancelled) return;
         setPageText(fullText);
-
-        // Split text into meaningful lines/sentences based on language
-        let sentences: string[] = [];
-        if (language === 'chinese') {
-          const items = fullText.split(/([。！？；\n]+)/).filter((s) => s.trim().length > 0);
-          for (let i = 0; i < items.length; i += 2) {
-            const sentence = items[i] + (items[i + 1] || '');
-            if (sentence.trim()) sentences.push(sentence.trim());
-          }
-        } else if (language === 'russian') {
-          sentences = fullText
-            .split(/(?<=[.!?;])\s+|\n+/)
-            .map((s) => s.trim())
-            .filter((s) => s.length > 0);
-        } else {
-          sentences = fullText
-            .split(/(?<=[.!?])\s+|\n+/)
-            .map((s) => s.trim())
-            .filter((s) => s.length > 0);
-        }
-
-        // If no punctuation or few sentences, break by length chunks (~40 chars)
-        if (sentences.length <= 1 && fullText.length > 50) {
-          const words = fullText.split(' ');
-          const chunked: string[] = [];
-          let cur = '';
-          for (const w of words) {
-            if ((cur + ' ' + w).length <= 45) {
-              cur = cur ? cur + ' ' + w : w;
-            } else {
-              if (cur) chunked.push(cur);
-              cur = w;
-            }
-          }
-          if (cur) chunked.push(cur);
-          sentences = chunked;
-        }
-
-        setExtractedSentences(sentences);
+        setExtractedSentences(splitIntoSentences(fullText, language));
 
         // Render onto Canvas with High-DPI support
         const viewport = page.getViewport({ scale: scale, rotation: rotation });
@@ -172,6 +335,7 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
 
         renderTask = page.render({
           canvasContext: context,
+          canvas: canvas,
           viewport: viewport,
         });
 
@@ -194,9 +358,75 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
   }, [pdfDoc, currentPage, scale, rotation, language]);
 
   const handleCopySentence = (text: string, idx: number) => {
-    onSendTextToNotebook(text, false);
+    onSendTextToNotebook(text, false, 'append');
     setCopiedIdx(idx);
     setTimeout(() => setCopiedIdx(null), 1500);
+  };
+
+  const handleTraceSentence = (text: string, idx: number) => {
+    onSendTextToNotebook(text, true, 'append');
+    setTracedIdx(idx);
+    setTimeout(() => setTracedIdx(null), 1500);
+  };
+
+  const handleTranscribePage = () => {
+    if (!pageText) return;
+    onSendTextToNotebook(pageText, false, 'replace');
+    setCopiedScope('page');
+    setTimeout(() => setCopiedScope(null), 1500);
+  };
+
+  const handleTracePage = () => {
+    if (!pageText) return;
+    onSendTextToNotebook(pageText, true, 'replace');
+    setCopiedScope('trace-page');
+    setTimeout(() => setCopiedScope(null), 1500);
+  };
+
+  const handleTranscribeAllPages = async () => {
+    if (!pdfDoc) return;
+    setTranscribingAll(true);
+    try {
+      const pageTexts: string[] = [];
+      for (let p = 1; p <= pdfDoc.numPages; p++) {
+        const page = await pdfDoc.getPage(p);
+        const text = await extractTextFromPage(page);
+        if (text) pageTexts.push(text);
+      }
+      const combined = pageTexts.join('\n');
+      if (combined) {
+        onSendTextToNotebook(combined, false, 'replace');
+        setCopiedScope('all');
+        setTimeout(() => setCopiedScope(null), 1500);
+      }
+    } catch (err) {
+      console.error('Error extracting all PDF pages:', err);
+    } finally {
+      setTranscribingAll(false);
+    }
+  };
+
+  const handleTraceAllPages = async () => {
+    if (!pdfDoc) return;
+    setTranscribingAll(true);
+    try {
+      const pageTexts: string[] = [];
+      for (let p = 1; p <= pdfDoc.numPages; p++) {
+        const page = await pdfDoc.getPage(p);
+        const text = await extractTextFromPage(page);
+        if (text) pageTexts.push(text);
+      }
+      const combined = pageTexts.join('\n');
+      if (combined) {
+        onSendTextToNotebook(combined, true, 'replace');
+        setCopiedScope('trace-all');
+        setTimeout(() => setCopiedScope(null), 1500);
+      }
+    } catch (err) {
+      console.error('Error extracting all PDF pages for trace:', err);
+    } finally {
+      setTranscribingAll(false);
+    }
   };
 
   const handleZoomIn = () => setScale((s) => Math.min(s + 0.2, 2.5));
@@ -210,7 +440,10 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
         {/* File name & page count */}
         <div className="flex items-center gap-2 min-w-0">
           <FileText className="w-4 h-4 text-rose-600 shrink-0" />
-          <span className="text-xs font-bold text-slate-800 truncate max-w-[140px] md:max-w-[200px]" title={fileName}>
+          <span
+            className="text-xs font-bold text-slate-800 truncate max-w-[140px] md:max-w-[200px]"
+            title={fileName}
+          >
             {fileName}
           </span>
         </div>
@@ -284,14 +517,16 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
       {/* Main Area: Rendered Canvas + Optional Extracted Text Side Drawer */}
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
         {/* Canvas Scrollable Stage */}
-        <div 
+        <div
           ref={containerRef}
           className="flex-1 overflow-auto p-4 flex justify-center items-start bg-slate-200/80"
         >
           {loading && (
             <div className="flex flex-col items-center justify-center p-12 text-slate-500 gap-3">
               <Loader2 className="w-8 h-8 animate-spin text-rose-600" />
-              <p className="text-xs font-semibold">Caricamento e rendering del PDF in corso...</p>
+              <p className="text-xs font-semibold">
+                Caricamento e rendering del PDF in corso...
+              </p>
             </div>
           )}
 
@@ -315,20 +550,63 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
         {/* Extracted Text Bar with 1-Click Transcribe */}
         {showExtractedPanel && !loading && (
           <div className="w-full md:w-64 lg:w-72 bg-white border-t md:border-t-0 md:border-l border-slate-200 flex flex-col shrink-0 overflow-hidden shadow-2xs">
-            <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+            <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-1.5">
+              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5 shrink-0">
                 <Sparkles className="w-3.5 h-3.5 text-rose-600" />
-                Testo Pagina {currentPage}
+                Pagina {currentPage}
               </span>
-              {pageText && (
-                <button
-                  onClick={() => onSendTextToNotebook(pageText, false)}
-                  className="text-[11px] font-bold text-rose-600 hover:text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200"
-                  title="Trascrivi tutto il testo della pagina"
-                >
-                  Tutto
-                </button>
-              )}
+              <div className="flex items-center gap-1 flex-wrap justify-end">
+                {pageText && (
+                  <>
+                    <button
+                      onClick={handleTracePage}
+                      className="text-[11px] font-semibold text-slate-700 hover:bg-slate-200 bg-white px-2 py-0.5 rounded border border-slate-300 transition"
+                      title="Usa il testo di questa pagina come guida ricalco"
+                    >
+                      {copiedScope === 'trace-page' ? 'Aggiunto!' : 'Ricalco'}
+                    </button>
+                    <button
+                      onClick={handleTranscribePage}
+                      className="text-[11px] font-bold text-rose-600 hover:text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200 transition"
+                      title="Trascrivi tutto il testo di questa pagina nel quaderno"
+                    >
+                      {copiedScope === 'page'
+                        ? 'Inserito!'
+                        : totalPages > 1
+                        ? 'Pagina'
+                        : 'Tutto'}
+                    </button>
+                  </>
+                )}
+                {totalPages > 1 && (
+                  <>
+                    <button
+                      disabled={transcribingAll}
+                      onClick={handleTraceAllPages}
+                      className="text-[11px] font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50 bg-white px-2 py-0.5 rounded border border-slate-300 transition"
+                      title="Usa tutte le pagine del PDF come guida ricalco"
+                    >
+                      {transcribingAll
+                        ? '...'
+                        : copiedScope === 'trace-all'
+                        ? 'Aggiunto!'
+                        : 'Ricalco PDF'}
+                    </button>
+                    <button
+                      disabled={transcribingAll}
+                      onClick={handleTranscribeAllPages}
+                      className="text-[11px] font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 px-2 py-0.5 rounded transition"
+                      title="Trascrivi tutte le pagine del PDF nel quaderno"
+                    >
+                      {transcribingAll
+                        ? '...'
+                        : copiedScope === 'all'
+                        ? 'Inserito!'
+                        : 'Tutto PDF'}
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
@@ -338,13 +616,21 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
                     key={idx}
                     className="p-2 bg-slate-50 hover:bg-slate-100/80 border border-slate-200 rounded text-xs transition flex flex-col gap-1.5"
                   >
-                    <p className="text-slate-800 font-medium leading-snug break-words">
+                    <p className="text-slate-800 font-medium leading-snug break-words select-text">
                       {sentence}
                     </p>
                     <div className="flex justify-end gap-1">
                       <button
+                        onClick={() => handleTraceSentence(sentence, idx)}
+                        className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded text-[11px] font-semibold transition"
+                        title="Aggiungi questa frase alla guida ricalco"
+                      >
+                        {tracedIdx === idx ? 'Aggiunto!' : '+ Ricalco'}
+                      </button>
+                      <button
                         onClick={() => handleCopySentence(sentence, idx)}
                         className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-[11px] font-bold transition flex items-center gap-1"
+                        title="Aggiungi questa frase nel foglio a sinistra"
                       >
                         {copiedIdx === idx ? 'Inserito!' : 'Trascrivi'}
                       </button>
@@ -353,7 +639,9 @@ export const PDFCanvasViewer: React.FC<PDFCanvasViewerProps> = ({
                 ))
               ) : (
                 <p className="text-xs text-slate-400 text-center py-6">
-                  {pageText ? pageText : 'Nessun testo rilevato su questa pagina (il PDF potrebbe contenere immagini scansionate).'}
+                  {pageText
+                    ? pageText
+                    : 'Nessun testo rilevato su questa pagina (il PDF potrebbe contenere immagini scansionate).'}
                 </p>
               )}
             </div>

@@ -17,22 +17,30 @@ export const WongonjiNotebook: React.FC<WongonjiNotebookProps> = ({
 }) => {
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const [activeCellIndex, setActiveCellIndex] = React.useState<number>(0);
+  const [guideIntensity, setGuideIntensity] = React.useState<'light' | 'normal' | 'high'>('light');
 
-  const total = 100;
   const cols = 10;
+  const minCells = 100;
   const cells = pageData.cells || [];
-  const traceChars = pageData.traceText ? Array.from(pageData.traceText) : [];
+  const traceChars = pageData.traceText
+    ? Array.from(pageData.traceText.replace(/[\r\n]+/g, ' '))
+    : [];
+  const neededFromTrace = pageData.showTraceGuide ? traceChars.length : 0;
+  const total = Math.max(
+    minCells,
+    Math.ceil(Math.max(cells.length, neededFromTrace) / cols) * cols
+  );
 
-  // Ensure cells array has 100 items
+  // Pad cells array up to total (never truncate existing content)
   useEffect(() => {
-    if (cells.length !== total) {
+    if (cells.length < total) {
       const updated = Array(total).fill('');
-      for (let i = 0; i < Math.min(cells.length, total); i++) {
+      for (let i = 0; i < cells.length; i++) {
         updated[i] = cells[i] || '';
       }
       onUpdateCells(updated);
     }
-  }, [total]);
+  }, [cells.length, total]);
 
   // Focus first cell on mount
   useEffect(() => {
@@ -43,18 +51,33 @@ export const WongonjiNotebook: React.FC<WongonjiNotebookProps> = ({
   }, []);
 
   const handleCellChange = (index: number, value: string) => {
-    const newCells = [...cells];
-    
+    const newCells = Array(total).fill('');
+    for (let i = 0; i < cells.length; i++) {
+      newCells[i] = cells[i] || '';
+    }
+
     // Space moves to next cell
     if (value.includes(' ')) {
       newCells[index] = '';
-      onUpdateCells(newCells);
-      moveToCell(index + 1);
+      if (index === total - 1) {
+        onUpdateCells([...newCells, ...Array(cols).fill('')]);
+        setTimeout(() => moveToCell(index + 1, total + cols), 0);
+      } else {
+        onUpdateCells(newCells);
+        moveToCell(index + 1);
+      }
       return;
     }
 
     const char = value.length > 0 ? value.slice(-1) : '';
     newCells[index] = char;
+
+    if (char && index === total - 1) {
+      onUpdateCells([...newCells, ...Array(cols).fill('')]);
+      setTimeout(() => moveToCell(index + 1, total + cols), 0);
+      return;
+    }
+
     onUpdateCells(newCells);
 
     if (char && index < total - 1) {
@@ -87,8 +110,8 @@ export const WongonjiNotebook: React.FC<WongonjiNotebookProps> = ({
     }
   };
 
-  const moveToCell = (targetIndex: number) => {
-    if (targetIndex >= 0 && targetIndex < total) {
+  const moveToCell = (targetIndex: number, maxTotal: number = total) => {
+    if (targetIndex >= 0 && targetIndex < maxTotal) {
       setActiveCellIndex(targetIndex);
       const targetInput = inputRefs.current[targetIndex];
       if (targetInput) {
@@ -110,7 +133,7 @@ export const WongonjiNotebook: React.FC<WongonjiNotebookProps> = ({
             Foglio Wongonji (Coreano)
           </span>
           <span className="text-[11px] font-mono font-semibold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
-            {filledCount}/100 celle
+            {filledCount}/{total} celle
           </span>
         </div>
 
@@ -128,6 +151,20 @@ export const WongonjiNotebook: React.FC<WongonjiNotebookProps> = ({
             {pageData.showTraceGuide ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
             <span>Ricalco</span>
           </button>
+
+          {pageData.showTraceGuide && (
+            <button
+              onClick={() => {
+                if (guideIntensity === 'light') setGuideIntensity('normal');
+                else if (guideIntensity === 'normal') setGuideIntensity('high');
+                else setGuideIntensity('light');
+              }}
+              className="px-2 py-1 text-xs font-semibold bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded text-slate-700 transition"
+              title="Cambia intensità visibilità del ricalco"
+            >
+              Intensità: {guideIntensity === 'high' ? 'Alta' : guideIntensity === 'normal' ? 'Media' : 'Lieve'}
+            </button>
+          )}
 
           {/* Clear Sheet */}
           <button
@@ -184,7 +221,15 @@ export const WongonjiNotebook: React.FC<WongonjiNotebookProps> = ({
                 >
                   {/* Ghost Trace Guide */}
                   {ghostChar && !charValue && (
-                    <span className="absolute inset-0 flex items-center justify-center font-korean text-2xl font-bold text-slate-300 pointer-events-none select-none">
+                    <span
+                      className={`absolute inset-0 flex items-center justify-center font-korean text-2xl pointer-events-none select-none ${
+                        guideIntensity === 'light'
+                          ? 'font-normal text-slate-400/25'
+                          : guideIntensity === 'normal'
+                          ? 'font-normal text-slate-400/45'
+                          : 'font-medium text-slate-500/65'
+                      }`}
+                    >
                       {ghostChar}
                     </span>
                   )}

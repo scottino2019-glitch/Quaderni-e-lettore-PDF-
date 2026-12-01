@@ -16,7 +16,12 @@ import { PDFCanvasViewer } from './PDFCanvasViewer';
 interface PDFReaderProps {
   currentSample: SampleDocument | null;
   onSelectSample: (sample: SampleDocument) => void;
-  onSendTextToNotebook: (text: string, asTrace?: boolean) => void;
+  onSendTextToNotebook: (
+    text: string,
+    asTrace?: boolean,
+    mode?: 'append' | 'replace'
+  ) => void;
+  onExtractedPages?: (pages: { pageNumber: number; text: string }[]) => void;
   language: LanguageType;
   customFile: File | null;
   pdfArrayBuffer: ArrayBuffer | null;
@@ -27,6 +32,7 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
   currentSample,
   onSelectSample,
   onSendTextToNotebook,
+  onExtractedPages,
   language,
   customFile,
   pdfArrayBuffer,
@@ -34,6 +40,7 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
 }) => {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [tracedIdx, setTracedIdx] = useState<number | null>(null);
   const [customInput, setCustomInput] = useState<string>('');
   const [viewMode, setViewMode] = useState<'text' | 'pdf'>('text');
 
@@ -54,14 +61,20 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
   const totalPages = currentSample?.pages.length || 1;
 
   const handleCopySentence = (text: string, idx: number) => {
-    onSendTextToNotebook(text, false);
+    onSendTextToNotebook(text, false, 'append');
     setCopiedIdx(idx);
     setTimeout(() => setCopiedIdx(null), 1500);
   };
 
+  const handleTraceSentence = (text: string, idx: number) => {
+    onSendTextToNotebook(text, true, 'append');
+    setTracedIdx(idx);
+    setTimeout(() => setTracedIdx(null), 1500);
+  };
+
   const handleCopyCustomText = () => {
     if (customInput.trim()) {
-      onSendTextToNotebook(customInput.trim(), false);
+      onSendTextToNotebook(customInput.trim(), false, 'append');
       setCustomInput('');
     }
   };
@@ -76,25 +89,37 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
   // Split text into individual clean sentences for easy copying
   const getSentences = (text?: string): string[] => {
     if (!text) return [];
-    if (language === 'chinese') {
-      const items = text.split(/([。！？；\n]+)/).filter((s) => s.trim().length > 0);
-      const res: string[] = [];
-      for (let i = 0; i < items.length; i += 2) {
-        const sentence = items[i] + (items[i + 1] || '');
-        if (sentence.trim()) res.push(sentence.trim());
+    const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    const res: string[] = [];
+
+    for (const line of lines) {
+      if (language === 'chinese') {
+        const items = line.match(/[^。！？；.!?;]+[。！？；.!?;]*/g);
+        if (items && items.length > 0) {
+          for (const item of items) {
+            const trimmed = item.trim();
+            if (trimmed) res.push(trimmed);
+          }
+        } else {
+          res.push(line);
+        }
+      } else if (language === 'russian') {
+        res.push(
+          ...line
+            .split(/(?<=[.!?;])\s+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
+      } else {
+        res.push(
+          ...line
+            .split(/(?<=[.!?])\s+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
       }
-      return res.length > 0 ? res : [text];
     }
-    if (language === 'russian') {
-      return text
-        .split(/(?<=[.!?;])\s+|\n+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-    }
-    return text
-      .split(/(?<=[.!?])\s+|\n+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    return res.length > 0 ? res : [text];
   };
 
   const sentences = activePage ? getSentences(activePage.text) : [];
@@ -175,6 +200,7 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
             fileData={pdfArrayBuffer}
             fileName={customFile?.name || 'Documento.pdf'}
             onSendTextToNotebook={onSendTextToNotebook}
+            onExtractedPages={onExtractedPages}
             language={language}
           />
         </div>
@@ -194,14 +220,23 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
                       {currentSample?.subtitle}
                     </p>
                   </div>
-                  <button
-                    onClick={() => onSendTextToNotebook(activePage.text, false)}
-                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shrink-0 shadow-2xs"
-                    title="Copia l'intero testo nel quaderno"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Trascrivi Tutto</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() => onSendTextToNotebook(activePage.text, true, 'replace')}
+                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold transition border border-slate-200"
+                      title="Imposta l'intero testo come guida ricalco nel foglio"
+                    >
+                      Ricalco
+                    </button>
+                    <button
+                      onClick={() => onSendTextToNotebook(activePage.text, false, 'replace')}
+                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-2xs"
+                      title="Copia l'intero testo nel quaderno"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Trascrivi Tutto</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Translation info */}
@@ -252,11 +287,11 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
                       </button>
 
                       <button
-                        onClick={() => onSendTextToNotebook(sentence, true)}
+                        onClick={() => handleTraceSentence(sentence, idx)}
                         className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[10px] font-semibold transition border border-slate-200"
-                        title="Imposta come guida ricalco nel foglio"
+                        title="Aggiungi questa frase alla guida ricalco nel foglio"
                       >
-                        Ricalco
+                        {tracedIdx === idx ? 'Aggiunto!' : '+ Ricalco'}
                       </button>
                     </div>
                   </div>
@@ -314,10 +349,10 @@ export const PDFReader: React.FC<PDFReaderProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 disabled={!customInput.trim()}
-                onClick={() => onSendTextToNotebook(customInput.trim(), true)}
+                onClick={() => onSendTextToNotebook(customInput.trim(), true, 'append')}
                 className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold disabled:opacity-40 transition border border-slate-200"
               >
-                Imposta come Ricalco
+                Aggiungi a Ricalco
               </button>
               <button
                 disabled={!customInput.trim()}

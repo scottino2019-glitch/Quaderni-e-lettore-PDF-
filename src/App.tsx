@@ -122,6 +122,9 @@ export default function App() {
     if (!file) return;
 
     setCustomFile(file);
+    setKoreanPage((p) => ({ ...p, traceText: '', showTraceGuide: false }));
+    setChinesePage((p) => ({ ...p, traceText: '', showTraceGuide: false }));
+    setRussianPage((p) => ({ ...p, traceText: '', showTraceGuide: false }));
 
     if (file.type === 'application/pdf' || file.name.endsWith('.pdf')) {
       const url = URL.createObjectURL(file);
@@ -195,52 +198,212 @@ export default function App() {
     }
   };
 
-  // Insert text into active notebook
-  const handleSendTextToNotebook = (text: string, asTrace: boolean = false) => {
+  const wrapPropisiLines = (rawText: string, maxChars = 42): string[] => {
+    const paragraphs = rawText
+      .split(/\r?\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const result: string[] = [];
+
+    for (const para of paragraphs) {
+      const sentences = para
+        .split(/(?<=[.!?;])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      for (const sentence of sentences) {
+        if (sentence.length <= maxChars) {
+          result.push(sentence);
+          continue;
+        }
+        const words = sentence.split(/\s+/).filter(Boolean);
+        let current = '';
+        for (const w of words) {
+          if (w.length > maxChars) {
+            if (current) {
+              result.push(current);
+              current = '';
+            }
+            const chars = Array.from(w);
+            for (let i = 0; i < chars.length; i += maxChars) {
+              result.push(chars.slice(i, i + maxChars).join(''));
+            }
+          } else if (!current) {
+            current = w;
+          } else if ((current + ' ' + w).length <= maxChars) {
+            current += ' ' + w;
+          } else {
+            result.push(current);
+            current = w;
+          }
+        }
+        if (current) result.push(current);
+      }
+    }
+
+    return result;
+  };
+
+  const handleExtractedPdfPages = (
+    extractedPages: { pageNumber: number; text: string }[]
+  ) => {
+    if (!extractedPages || extractedPages.length === 0) return;
+    setCurrentSample((prev) => {
+      if (!prev || !prev.id.startsWith('custom-pdf-')) return prev;
+      return {
+        ...prev,
+        pages: extractedPages.map((ep) => ({
+          pageNumber: ep.pageNumber,
+          title: `${prev.title} — Pagina ${ep.pageNumber}`,
+          text: ep.text || 'Nessun testo rilevato su questa pagina.',
+          translation:
+            'Testo estratto direttamente dal documento PDF caricato.',
+          notes:
+            'Clicca su "Trascrivi Tutto" o sulle singole frasi per copiarle nel quaderno a sinistra.',
+        })),
+      };
+    });
+  };
+
+  // Insert text into active notebook without truncating
+  const handleSendTextToNotebook = (
+    text: string,
+    asTrace: boolean = false,
+    mode: 'append' | 'replace' = 'append'
+  ) => {
+    const normalized = text
+      .normalize('NFC')
+      .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '');
+
     if (asTrace) {
       if (language === 'korean') {
-        setKoreanPage((p) => ({ ...p, traceText: text, showTraceGuide: true }));
+        const cleaned = normalized
+          .replace(/[\r\n]+/g, ' ')
+          .replace(/ {2,}/g, ' ')
+          .trim();
+        if (!cleaned) return;
+        setKoreanPage((p) => {
+          const shouldAppend =
+            mode === 'append' && p.showTraceGuide && p.traceText.trim().length > 0;
+          const nextTrace = shouldAppend ? `${p.traceText} ${cleaned}` : cleaned;
+          return { ...p, traceText: nextTrace, showTraceGuide: true };
+        });
       } else if (language === 'chinese') {
-        setChinesePage((p) => ({ ...p, traceText: text.replace(/\s+/g, ''), showTraceGuide: true }));
+        const cleaned = normalized.replace(/[\s\r\n]+/g, '');
+        if (!cleaned) return;
+        setChinesePage((p) => {
+          const shouldAppend =
+            mode === 'append' && p.showTraceGuide && p.traceText.trim().length > 0;
+          const nextTrace = shouldAppend ? `${p.traceText}${cleaned}` : cleaned;
+          return { ...p, traceText: nextTrace, showTraceGuide: true };
+        });
       } else {
-        const splitLines = text.includes('\n')
-          ? text.split('\n').filter(Boolean)
-          : text.split(/(?<=[.!?;])\s+/).filter(Boolean);
-        setRussianPage((p) => ({ ...p, traceText: splitLines.join('\n'), showTraceGuide: true }));
+        const wrapped = wrapPropisiLines(normalized);
+        if (wrapped.length === 0) return;
+        const nextBlock = wrapped.join('\n');
+        setRussianPage((p) => {
+          const shouldAppend =
+            mode === 'append' && p.showTraceGuide && p.traceText.trim().length > 0;
+          const nextTrace = shouldAppend
+            ? `${p.traceText}\n${nextBlock}`
+            : nextBlock;
+          return { ...p, traceText: nextTrace, showTraceGuide: true };
+        });
       }
       return;
     }
 
     if (language === 'korean') {
-      const cleaned = text.replace(/[\r\n]+/g, ' ');
+      const cleaned = normalized
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/ {2,}/g, ' ')
+        .trim();
       const chars = Array.from(cleaned);
-      const newCells = [...koreanPage.cells];
-      for (let i = 0; i < Math.min(chars.length, newCells.length); i++) {
-        newCells[i] = chars[i] === ' ' ? '' : chars[i];
-      }
-      setKoreanPage((p) => ({ ...p, cells: newCells }));
-    } else if (language === 'chinese') {
-      const cleaned = text.replace(/[\s\r\n]+/g, '');
-      const chars = Array.from(cleaned);
-      const newCells = [...chinesePage.cells];
-      for (let i = 0; i < Math.min(chars.length, newCells.length); i++) {
-        newCells[i] = chars[i];
-      }
-      setChinesePage((p) => ({ ...p, cells: newCells }));
-    } else {
-      const splitLines = text.includes('\n')
-        ? text.split('\n').filter(Boolean)
-        : text.split(/(?<=[.!?;])\s+/).filter(Boolean);
-      const newLines = [...russianPage.lines];
-      let startIndex = newLines.findIndex((l) => !l.trim());
-      if (startIndex === -1) startIndex = 0;
+      if (chars.length === 0) return;
 
-      for (let i = 0; i < splitLines.length; i++) {
-        if (startIndex + i < newLines.length) {
-          newLines[startIndex + i] = splitLines[i];
+      setKoreanPage((p) => {
+        let startIndex = 0;
+        if (mode === 'append') {
+          let lastNonEmpty = -1;
+          for (let i = p.cells.length - 1; i >= 0; i--) {
+            if (p.cells[i]) {
+              lastNonEmpty = i;
+              break;
+            }
+          }
+          startIndex = lastNonEmpty === -1 ? 0 : lastNonEmpty + 2;
         }
-      }
-      setRussianPage((p) => ({ ...p, lines: newLines }));
+        const totalNeeded = startIndex + chars.length;
+        const targetLength = Math.max(100, Math.ceil(totalNeeded / 10) * 10);
+        const newCells = Array(targetLength).fill('');
+        if (mode === 'append') {
+          for (let i = 0; i < Math.min(startIndex, p.cells.length); i++) {
+            newCells[i] = p.cells[i] || '';
+          }
+        }
+        for (let i = 0; i < chars.length; i++) {
+          newCells[startIndex + i] = chars[i] === ' ' ? '' : chars[i];
+        }
+        return { ...p, cells: newCells };
+      });
+    } else if (language === 'chinese') {
+      const cleaned = normalized.replace(/[\s\r\n]+/g, '');
+      const chars = Array.from(cleaned);
+      if (chars.length === 0) return;
+
+      setChinesePage((p) => {
+        let startIndex = 0;
+        if (mode === 'append') {
+          let lastNonEmpty = -1;
+          for (let i = p.cells.length - 1; i >= 0; i--) {
+            if (p.cells[i]) {
+              lastNonEmpty = i;
+              break;
+            }
+          }
+          startIndex = lastNonEmpty === -1 ? 0 : lastNonEmpty + 1;
+        }
+        const totalNeeded = startIndex + chars.length;
+        const targetLength = Math.max(100, Math.ceil(totalNeeded / 10) * 10);
+        const newCells = Array(targetLength).fill('');
+        if (mode === 'append') {
+          for (let i = 0; i < Math.min(startIndex, p.cells.length); i++) {
+            newCells[i] = p.cells[i] || '';
+          }
+        }
+        for (let i = 0; i < chars.length; i++) {
+          newCells[startIndex + i] = chars[i];
+        }
+        return { ...p, cells: newCells };
+      });
+    } else {
+      const wrappedLines = wrapPropisiLines(normalized);
+      if (wrappedLines.length === 0) return;
+
+      setRussianPage((p) => {
+        let startIndex = 0;
+        if (mode === 'append') {
+          let lastNonEmpty = -1;
+          for (let i = p.lines.length - 1; i >= 0; i--) {
+            if (p.lines[i] && p.lines[i].trim()) {
+              lastNonEmpty = i;
+              break;
+            }
+          }
+          startIndex = lastNonEmpty === -1 ? 0 : lastNonEmpty + 1;
+        }
+        const totalNeeded = Math.max(8, startIndex + wrappedLines.length);
+        const newLines = Array(totalNeeded).fill('');
+        if (mode === 'append') {
+          for (let i = 0; i < Math.min(startIndex, p.lines.length); i++) {
+            newLines[i] = p.lines[i] || '';
+          }
+        }
+        for (let i = 0; i < wrappedLines.length; i++) {
+          newLines[startIndex + i] = wrappedLines[i];
+        }
+        return { ...p, lines: newLines };
+      });
     }
   };
 
@@ -313,7 +476,16 @@ export default function App() {
               pageData={koreanPage}
               onUpdateCells={(cells) => setKoreanPage((p) => ({ ...p, cells }))}
               onUpdateMetadata={(updates) => setKoreanPage((p) => ({ ...p, ...updates }))}
-              onClear={() => setKoreanPage((p) => ({ ...p, cells: Array(100).fill('') }))}
+              onClear={() =>
+                setKoreanPage((p) => {
+                  const hasWritten = p.cells.some(Boolean);
+                  return {
+                    ...p,
+                    cells: Array(100).fill(''),
+                    ...(hasWritten ? {} : { traceText: '', showTraceGuide: false }),
+                  };
+                })
+              }
             />
           )}
 
@@ -322,7 +494,16 @@ export default function App() {
               pageData={chinesePage}
               onUpdateCells={(cells) => setChinesePage((p) => ({ ...p, cells }))}
               onUpdateMetadata={(updates) => setChinesePage((p) => ({ ...p, ...updates }))}
-              onClear={() => setChinesePage((p) => ({ ...p, cells: Array(100).fill('') }))}
+              onClear={() =>
+                setChinesePage((p) => {
+                  const hasWritten = p.cells.some(Boolean);
+                  return {
+                    ...p,
+                    cells: Array(100).fill(''),
+                    ...(hasWritten ? {} : { traceText: '', showTraceGuide: false }),
+                  };
+                })
+              }
             />
           )}
 
@@ -331,7 +512,16 @@ export default function App() {
               pageData={russianPage}
               onUpdateLines={(lines) => setRussianPage((p) => ({ ...p, lines }))}
               onUpdateMetadata={(updates) => setRussianPage((p) => ({ ...p, ...updates }))}
-              onClear={() => setRussianPage((p) => ({ ...p, lines: Array(8).fill('') }))}
+              onClear={() =>
+                setRussianPage((p) => {
+                  const hasWritten = p.lines.some((l) => Boolean(l && l.trim()));
+                  return {
+                    ...p,
+                    lines: Array(8).fill(''),
+                    ...(hasWritten ? {} : { traceText: '', showTraceGuide: false }),
+                  };
+                })
+              }
             />
           )}
         </section>
@@ -342,6 +532,7 @@ export default function App() {
             currentSample={currentSample}
             onSelectSample={handleSelectSample}
             onSendTextToNotebook={handleSendTextToNotebook}
+            onExtractedPages={handleExtractedPdfPages}
             language={language}
             customFile={customFile}
             pdfArrayBuffer={pdfArrayBuffer}

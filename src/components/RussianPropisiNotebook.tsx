@@ -16,13 +16,10 @@ export const RussianPropisiNotebook: React.FC<RussianPropisiNotebookProps> = ({
   onClear,
 }) => {
   const [useCursive, setUseCursive] = useState(true);
-  const [guideIntensity, setGuideIntensity] = useState<'normal' | 'high' | 'light'>('high');
+  const [guideIntensity, setGuideIntensity] = useState<'normal' | 'high' | 'light'>('light');
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  const totalRows = 8;
-  const lines = pageData.lines && pageData.lines.length >= totalRows 
-    ? pageData.lines 
-    : Array(totalRows).fill('');
+  const minRows = 8;
 
   // Extract clean lines for tracing from traceText
   const getTraceLines = (): string[] => {
@@ -58,6 +55,12 @@ export const RussianPropisiNotebook: React.FC<RussianPropisiNotebookProps> = ({
   };
 
   const traceLines = getTraceLines();
+  const totalRows = Math.max(
+    minRows,
+    pageData.lines?.length || 0,
+    pageData.showTraceGuide ? traceLines.length : 0
+  );
+  const lines = Array.from({ length: totalRows }, (_, i) => pageData.lines?.[i] || '');
 
   const handleLineChange = (index: number, value: string) => {
     const updated = [...lines];
@@ -70,6 +73,9 @@ export const RussianPropisiNotebook: React.FC<RussianPropisiNotebookProps> = ({
       e.preventDefault();
       if (index < totalRows - 1) {
         inputRefs.current[index + 1]?.focus();
+      } else {
+        onUpdateLines([...lines, '']);
+        setTimeout(() => inputRefs.current[index + 1]?.focus(), 0);
       }
     } else if (e.key === 'ArrowDown' && index < totalRows - 1) {
       e.preventDefault();
@@ -83,9 +89,9 @@ export const RussianPropisiNotebook: React.FC<RussianPropisiNotebookProps> = ({
   const filledCount = lines.filter(Boolean).length;
 
   const getGuideOpacityClass = () => {
-    if (guideIntensity === 'light') return 'text-indigo-400/35';
-    if (guideIntensity === 'high') return 'text-indigo-600/60 font-semibold';
-    return 'text-indigo-500/45';
+    if (guideIntensity === 'light') return 'text-indigo-400/20 font-normal';
+    if (guideIntensity === 'high') return 'text-indigo-600/45 font-medium';
+    return 'text-indigo-500/30 font-normal';
   };
 
   return (
@@ -230,10 +236,10 @@ export const RussianPropisiNotebook: React.FC<RussianPropisiNotebookProps> = ({
                     #{index + 1}
                   </span>
 
-                  {/* Ghost Trace Guide Text (Visible & Aligned with Input) */}
-                  {ghostLine && !lineVal && (
+                  {/* Ghost Trace Guide Text (Faint watermark aligned underneath input) */}
+                  {ghostLine && (
                     <div
-                      className={`absolute inset-x-6 top-0 bottom-0 flex items-center select-none pointer-events-none ${getGuideOpacityClass()} ${
+                      className={`absolute inset-x-6 top-0 bottom-0 flex items-center select-none pointer-events-none z-0 ${getGuideOpacityClass()} ${
                         useCursive ? 'font-russian-cursive text-2xl tracking-wide' : 'font-sans text-lg'
                       }`}
                       style={{
@@ -253,7 +259,7 @@ export const RussianPropisiNotebook: React.FC<RussianPropisiNotebookProps> = ({
                     onChange={(e) => handleLineChange(index, e.target.value)}
                     onKeyDown={(e) => handleKeyDown(index, e)}
                     placeholder={index === 0 && !ghostLine ? 'Scrivi qui in corsivo russo...' : ''}
-                    className={`w-full h-full px-6 bg-transparent text-slate-900 outline-none z-10 font-medium ${
+                    className={`relative w-full h-full px-6 bg-transparent text-slate-900 outline-none z-10 font-medium ${
                       useCursive
                         ? 'font-russian-cursive text-2xl tracking-wide'
                         : 'font-sans text-lg'
