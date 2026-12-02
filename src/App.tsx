@@ -408,7 +408,7 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen bg-[#F8FAFC] flex flex-col font-sans overflow-hidden">
+    <div className="h-screen w-screen bg-[#F8FAFC] flex flex-col font-sans overflow-hidden print-reset">
       {/* Top Navigation Bar: Clean & Minimal */}
       <header className="h-13 bg-white border-b border-slate-200 flex items-center justify-between px-4 md:px-6 shrink-0 z-20 no-print">
         {/* Title */}
@@ -468,9 +468,9 @@ export default function App() {
       </header>
 
       {/* Split-Screen Main Layout: Exactly 50% Left (Notebook Sheet) and 50% Right (PDF/Text Reader) */}
-      <main className="flex-1 flex flex-col md:flex-row overflow-hidden">
+      <main className="flex-1 flex flex-col md:flex-row overflow-hidden print-reset">
         {/* LEFT COLUMN: THE AUTHENTIC NOTEBOOK SHEET */}
-        <section className="flex-1 w-full md:w-1/2 h-full overflow-hidden flex flex-col">
+        <section className="flex-1 w-full md:w-1/2 h-full overflow-hidden flex flex-col print-reset">
           {language === 'korean' && (
             <WongonjiNotebook
               pageData={koreanPage}
@@ -527,7 +527,7 @@ export default function App() {
         </section>
 
         {/* RIGHT COLUMN: THE CLEAN PDF / DOCUMENT READER */}
-        <section className="flex-1 w-full md:w-1/2 h-full overflow-hidden flex flex-col bg-white">
+        <section className="flex-1 w-full md:w-1/2 h-full overflow-hidden flex flex-col bg-white no-print">
           <PDFReader
             currentSample={currentSample}
             onSelectSample={handleSelectSample}
